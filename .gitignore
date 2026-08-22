@@ -26,3 +26,8 @@ target
 /target
 /data/
 .env
+
+# Local SQLite database (created by `cargo run` from app/)
+app/*.db
+app/*.db-shm
+app/*.db-wal

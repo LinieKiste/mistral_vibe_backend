@@ -3,7 +3,15 @@
 XP-tracking API for the SF Mistral Hackathon pet idea: clients (vibe coding
 integrations) report coding progress, the backend accumulates XP per user.
 
+Idea/spec note: `~/zettelkasten/zettelkasten/SF Mistral Hackathon.md`
+
 ## Current status: running locally on the laptop
+
+## Workflow
+
+1. Implement the change
+2. Test it (`cd app && cargo test`, plus manual checks as needed)
+3. Update documentation in Obsidian (`~/zettelkasten/zettelkasten/SF Mistral Hackathon.md`)
 
 The server runs on the laptop and clients connect via the local network. No
 deployment to hostinger, no API key auth.
@@ -17,22 +25,57 @@ cd app && cargo run --release
   demo)
 - Swagger UI: `http://<laptop-ip>:8000/swagger-ui/`
 - OpenAPI spec: `http://<laptop-ip>:8000/api-docs/openapi.json`
-- SQLite DB: `app/mistral_vibe.db` (overridable with `DB_PATH`)
+- SQLite DB: `app/mistral_vibe.db` — gitignored, and the default path is
+  *relative*, so it lands in whatever directory you launch from. Run from `app/`
+  or set `DB_PATH` explicitly.
+
+Port 8000 is Rocket's default for a bare `cargo run`. The `8002` in
+`.env.example` applies only to the Docker/Traefik setup below.
 
 ### Endpoints
 
 | Method | Path | Body | Description |
 |---|---|---|---|
-| POST | `/users` | `{"name": "..."}` | create user (409 on duplicate) |
-| GET | `/users/<id>` | — | fetch user + XP |
-| POST | `/users/<id>/xp` | `{"amount": 50}` | add XP (logged to `xp_log`) |
-| GET | `/leaderboard?limit=10` | — | users sorted by XP desc |
+| POST | `/users` | `{"name": "..."}` | create user (400 blank/>64 chars, 409 duplicate) |
+| GET | `/users/<id>` | — | fetch user: total `xp` plus a `skills` breakdown |
+| POST | `/users/<id>/xp` | `{"amount": 50, "skill": "rust"}` | add XP to one skill (400 unless `0 < amount <= 10000`; `skill` optional, defaults to `general`, max 32 chars) |
+| GET | `/leaderboard?limit=10&skill=rust` | — | users sorted by XP desc, id asc; limit clamped to 1..100. Without `skill` it ranks total XP; with it, only that skill's XP, and only users who have some |
+
+Skill names are free-form — clients invent them and the first XP report creates
+the row. They are trimmed and lowercased, so `Rust`, `  RUST ` and `rust` are
+the same skill.
+
+`GET /users/<id>` keeps `xp` as the sum across all skills, so pre-skills clients
+that only read `xp` keep working:
+
+```json
+{ "id": 1, "name": "casimir", "xp": 175, "skills": { "rust": 150, "design": 25 } }
+```
+
+An XP update writes the `user_skills` row and the `xp_log` row in one
+transaction, so the totals and the audit trail cannot diverge.
+
+### Tests
+
+```sh
+cd app && cargo test
+```
+
+Integration tests drive all four endpoints through Rocket's blocking test
+client against an in-memory SQLite DB — no fixture files, nothing to clean up.
 
 ### Schema
 
-- `users`: id, name (unique), xp, created_at
-- `xp_log`: id, user_id, amount, category, created_at — `category` exists in the
-  DB but the API does not expose it yet; clients currently send flat `amount`.
+- `users`: id, name (unique), created_at
+- `user_skills`: user_id, skill, xp — primary key `(user_id, skill)`, indexed on
+  `(skill, xp DESC)` for the per-skill leaderboard.
+- `xp_log`: id, user_id, amount, skill, created_at — one row per XP report.
+
+`user_skills` is the only source of truth for XP. A user's total is summed on
+read rather than cached on `users`, so there is no denormalized field to keep in
+sync. There is no migration code: the DB is created from scratch by `init_db`,
+and there is no data worth preserving yet — delete `app/mistral_vibe.db` if the
+schema changes.
 
 ## Deployment (unused, kept for completeness)
 
@@ -40,3 +83,8 @@ Hostinger stack identical to `adressen`/`dashboard` pattern: Dockerfile
 (multi-stage rust:latest → debian slim), docker-compose with Traefik labels,
 `COMPOSE_PROJECT_NAME=mistral-vibe`, `DOMAIN=*.wallwitz.tech`, `PORT=8002`.
 `.env` gitignored; `.env.example` committed. Not deployed — hackathon is LAN-only.
+
+Never actually run in Docker since the API-key removal, so treat it as untested.
+The one known trap: `DB_PATH` must be set to `/data/mistral_vibe.db` (it is in
+`.env.example`) or the binary writes its relative default into the container
+filesystem and the `./data` volume stays empty.
