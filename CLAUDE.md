@@ -5,16 +5,20 @@ integrations) report coding progress, the backend accumulates XP per user.
 
 Idea/spec note: `~/zettelkasten/zettelkasten/SF Mistral Hackathon.md`
 
-## Current status: running locally on the laptop
+## Current status: deployed at https://mistral-vibe.wallwitz.tech
+
+Clients point at that domain; anyone with internet reaches it, not just the
+room. Running on the laptop still works and is the faster loop while
+developing. No API key auth either way.
 
 ## Workflow
 
 1. Implement the change
 2. Test it (`cd app && cargo test`, plus manual checks as needed)
-3. Update documentation in Obsidian (`~/zettelkasten/zettelkasten/SF Mistral Hackathon.md`)
+3. Deploy (see below) if the change should be live
+4. Update documentation in Obsidian (`~/zettelkasten/zettelkasten/SF Mistral Hackathon.md`)
 
-The server runs on the laptop and clients connect via the local network. No
-deployment to hostinger, no API key auth.
+### Local run
 
 ```sh
 cd app && cargo run --release
@@ -77,14 +81,41 @@ sync. There is no migration code: the DB is created from scratch by `init_db`,
 and there is no data worth preserving yet — delete `app/mistral_vibe.db` if the
 schema changes.
 
-## Deployment (unused, kept for completeness)
+## Deployment
 
-Hostinger stack identical to `adressen`/`dashboard` pattern: Dockerfile
+Live on hostinger, same pattern as `adressen`/`dashboard`: Dockerfile
 (multi-stage rust:latest → debian slim), docker-compose with Traefik labels,
-`COMPOSE_PROJECT_NAME=mistral-vibe`, `DOMAIN=*.wallwitz.tech`, `PORT=8002`.
-`.env` gitignored; `.env.example` committed. Not deployed — hackathon is LAN-only.
+`COMPOSE_PROJECT_NAME=mistral-vibe`, `DOMAIN=mistral-vibe.wallwitz.tech`,
+`PORT=8002`. `.env` gitignored; `.env.example` committed.
 
-Never actually run in Docker since the API-key removal, so treat it as untested.
-The one known trap: `DB_PATH` must be set to `/data/mistral_vibe.db` (it is in
-`.env.example`) or the binary writes its relative default into the container
-filesystem and the `./data` volume stays empty.
+The checkout lives at `/docker/mistral-vibe/app` on the box:
+
+```sh
+ssh hostinger
+cd /docker/mistral-vibe/app && git pull && docker compose up -d --build
+```
+
+Traefik runs host-networked, which is why the label is
+`loadbalancer.server.url=http://127.0.0.1:${PORT}` rather than the usual
+`loadbalancer.server.port` — the container publishes on `127.0.0.1:8002` and
+Traefik reaches it there.
+
+Two traps, both already hit:
+
+- `DB_PATH` must be `/data/mistral_vibe.db` (it is in `.env.example`) or the
+  binary writes its relative default into the container filesystem and the
+  `./data` volume stays empty.
+- **Create the DNS record before first boot.** Traefik asks Let's Encrypt for a
+  certificate as soon as the router appears; if the A record is not there yet
+  the challenge fails with NXDOMAIN and Traefik serves its self-signed default
+  cert forever after. It does not retry on `docker restart` or on
+  `docker compose up --force-recreate` — only restarting Traefik itself
+  (`docker restart traefik-traefik-1`, a few seconds of downtime for every site
+  on the box) makes it order the cert again. Symptom: the API answers 200 on
+  `127.0.0.1:8002` and through Traefik, but every client rejects the TLS cert.
+
+Wipe the live DB (there is no migration path) with:
+
+```sh
+cd /docker/mistral-vibe/app && docker compose down && rm data/mistral_vibe.db && docker compose up -d
+```
